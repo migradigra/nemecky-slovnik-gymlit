@@ -1,0 +1,428 @@
+<!doctype html>
+<html lang="cs">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Slovník CZ → DE (barevné podle rodu)</title>
+
+<!-- externí knihovny (jsPDF pro export do PDF) -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+
+<style>
+  body { font-family: Arial, Helvetica, sans-serif; max-width:1000px; margin:20px auto; }
+  h1 { font-size:1.4rem; }
+  label { display:block; margin-top:10px; font-weight:600; }
+  input[type="text"], select { padding:6px; width:100%; max-width:500px; box-sizing:border-box; margin-top:4px; }
+  button { margin-top:8px; padding:8px 12px; }
+  .list { margin-top:20px; }
+  .item { padding:8px; border-radius:6px; margin-bottom:8px; display:flex; justify-content:space-between; align-items:center; }
+  .left { display:flex; gap:12px; align-items:center; }
+  .meta { font-size:0.85rem; color:#222; opacity:0.85; }
+  .tags { font-size:0.8rem; color:#333; background:#eee; padding:2px 6px; border-radius:4px; margin-left:6px; }
+  .controls { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; }
+  .blue{ background:#d9e9ff; border-left:6px solid #2b6fcc; }
+  .red { background:#ffd9d9; border-left:6px solid #cc2b2b; }
+  .green { background:#dfffd9; border-left:6px solid #2f9a2b; }
+  .neutral { background:#f5f5f5; border-left:6px solid #999; }
+  .small { font-size:0.85rem; color:#444; }
+  .actions button{ margin-left:6px; }
+  .pill { display:inline-block; padding:4px 8px; border-radius:12px; background:#f0f0f0; margin-right:6px; cursor:pointer; }
+  .filter-row { margin-top:12px; display:flex; gap:8px; flex-wrap:wrap; align-items:center;}
+</style>
+</head>
+<body>
+  <h1>Slovník CZ → DE (barevné podle rodu)</h1>
+
+  <div id="app">
+    <label>České slovo
+      <input id="czWord" type="text" placeholder="např. včela" />
+    </label>
+
+    <div class="controls">
+      <button id="translateBtn">Přeložit (API)</button>
+      <button id="manualBtn">Zadat překlad ručně</button>
+      <button id="addBtn">Přidat do seznamu</button>
+
+      <div style="margin-left:10px;">
+        <label>Tagy (odděl čárkou)</label>
+        <input id="tagsInput" type="text" placeholder="např. zvířata, lekce1" />
+      </div>
+    </div>
+
+    <div style="margin-top:8px;">
+      <label>Německý tvar (slovíčko a člen)</label>
+      <input id="deWord" type="text" placeholder="např. die Biene" />
+    </div>
+
+    <div style="display:flex; gap:10px; margin-top:8px; align-items:flex-end;">
+      <div>
+        <label>Člen (autom./ručně)</label>
+        <select id="articleSelect">
+          <option value="">(neznámý)</option>
+          <option value="der">der</option>
+          <option value="die">die</option>
+          <option value="das">das</option>
+        </select>
+      </div>
+      <div>
+        <label>Množné číslo (Pl.)</label>
+        <input id="pluralInput" type="text" placeholder="např. Bienen" />
+      </div>
+    </div>
+
+    <div class="filter-row">
+      <label>Filtrovat podle tagu nebo textu:</label>
+      <input id="filterText" type="text" placeholder="zvířata, lekce1 nebo část slova..." />
+      <button id="filterBtn">Filtrovat</button>
+      <button id="clearFilterBtn">Zrušit filtr</button>
+    </div>
+
+    <div style="margin-top:12px;">
+      <button id="saveBtn">Uložit do prohlížeče (localStorage)</button>
+      <button id="loadBtn">Načíst ze storage</button>
+      <button id="exportCsv">Export CSV</button>
+      <button id="importCsvBtn">Import CSV (vložit obsah)</button>
+      <button id="exportPdf">Exportovat PDF</button>
+      <button id="clearAll">Vymazat vše</button>
+    </div>
+
+    <div class="list" id="list"></div>
+  </div>
+
+<script>
+/*
+  Poznámky k API:
+  - Překlad: můžete použít LibreTranslate (https://libretranslate.com/translate) nebo jiné překladové API.
+    V kódu níže je funkce translateCZtoDE, která volá libretranslate. Můžeš změnit endpoint nebo použít
+    ruční překlad (tlačítko "Zadat překlad ručně").
+  - Wiktionary: k získání členu a množného čísla se používá MediaWiki API (volání getWiktionaryInfo).
+    CORS může být omezený u některých prohlížečů; pokud API neodpoví správně, lze člena/plural zadat ručně.
+*/
+
+const state = {
+  items: []  // každý item: {cz, de, article, plural, tags:[...], id}
+};
+
+// jednoduché id
+function uid(){ return Math.random().toString(36).slice(2,9); }
+
+function renderList(filter=null) {
+  const container = document.getElementById('list');
+  container.innerHTML = '';
+  const arr = state.items.filter(it => {
+    if(!filter) return true;
+    const t = filter.toLowerCase();
+    return (it.cz && it.cz.toLowerCase().includes(t)) ||
+           (it.de && it.de.toLowerCase().includes(t)) ||
+           (it.tags || []).some(x => x.toLowerCase().includes(t));
+  });
+  if(arr.length === 0) {
+    container.innerHTML = '<div class="small">Žádná slovíčka</div>';
+    return;
+  }
+  arr.forEach(it => {
+    const div = document.createElement('div');
+    div.className = 'item ' + (it.article === 'der' ? 'blue' : it.article === 'die' ? 'red' : it.article === 'das' ? 'green' : 'neutral');
+    const left = document.createElement('div'); left.className='left';
+    const main = document.createElement('div');
+    const german = (it.article ? it.article + ' ' : '') + (it.de || '');
+    main.innerHTML = `<strong style="font-size:1.05rem">${german}</strong><div class="meta">${it.cz || ''} ${it.plural ? ' — Pl.: ' + it.plural : ''}</div>`;
+    left.appendChild(main);
+
+    if(it.tags && it.tags.length) {
+      const tagSpan = document.createElement('div');
+      it.tags.forEach(t => {
+        const el = document.createElement('span'); el.className='tags'; el.textContent = t;
+        tagSpan.appendChild(el);
+      });
+      left.appendChild(tagSpan);
+    }
+
+    const actions = document.createElement('div'); actions.className='actions';
+    const editBtn = document.createElement('button'); editBtn.textContent='Upravit';
+    editBtn.onclick = ()=> { populateFormForEdit(it.id); };
+    const delBtn = document.createElement('button'); delBtn.textContent='Smazat';
+    delBtn.onclick = ()=> { if(confirm('Smazat toto slovíčko?')) { state.items = state.items.filter(x=>x.id!==it.id); renderList(document.getElementById('filterText').value); }}
+    actions.appendChild(editBtn); actions.appendChild(delBtn);
+
+    div.appendChild(left);
+    div.appendChild(actions);
+    container.appendChild(div);
+  });
+}
+
+function populateFormForEdit(id) {
+  const it = state.items.find(x=>x.id===id);
+  if(!it) return;
+  document.getElementById('czWord').value = it.cz || '';
+  document.getElementById('deWord').value = it.de || '';
+  document.getElementById('articleSelect').value = it.article || '';
+  document.getElementById('pluralInput').value = it.plural || '';
+  document.getElementById('tagsInput').value = (it.tags || []).join(',');
+  window.editingId = id;
+}
+
+document.getElementById('addBtn').addEventListener('click', ()=>{
+  const cz = document.getElementById('czWord').value.trim();
+  const deFull = document.getElementById('deWord').value.trim();
+  const article = document.getElementById('articleSelect').value;
+  const plural = document.getElementById('pluralInput').value.trim();
+  const tags = document.getElementById('tagsInput').value.split(',').map(s=>s.trim()).filter(Boolean);
+
+  if(!cz && !deFull) { alert('Zadej alespoň české nebo německé slovo.'); return; }
+
+  let de = deFull;
+  // pokud uživatel zadal i člen v deWord, pokusíme se ho rozdělít
+  const parts = deFull.split(' ').filter(Boolean);
+  if(parts.length > 1 && (['der','die','das'].includes(parts[0].toLowerCase()))) {
+    if(!article) document.getElementById('articleSelect').value = parts[0].toLowerCase();
+    de = parts.slice(1).join(' ');
+  }
+
+  const item = {
+    id: window.editingId || uid(),
+    cz,
+    de,
+    article: article || (parts.length > 1 && ['der','die','das'].includes(parts[0].toLowerCase()) ? parts[0].toLowerCase() : ''),
+    plural,
+    tags
+  };
+
+  // pokud editujeme, nahradíme
+  if(window.editingId) {
+    state.items = state.items.map(x => x.id === window.editingId ? item : x);
+    window.editingId = null;
+  } else {
+    state.items.push(item);
+  }
+
+  // vyprázdnit form
+  ['czWord','deWord','pluralInput','tagsInput'].forEach(id=>document.getElementById(id).value='');
+  document.getElementById('articleSelect').value='';
+  renderList();
+});
+
+document.getElementById('translateBtn').addEventListener('click', async ()=>{
+  const cz = document.getElementById('czWord').value.trim();
+  if(!cz) { alert('Zadej české slovo k překladu.'); return; }
+  // volitelný překlad přes LibreTranslate (ukázka). Můžeš změnit endpoint.
+  try {
+    const tr = await translateCZtoDE(cz);
+    if(tr) {
+      document.getElementById('deWord').value = tr;
+      // pak zkusíme získat člen a plural z Wiktionary
+      const wik = await getWiktionaryInfo(tr);
+      if(wik) {
+        if(wik.article) document.getElementById('articleSelect').value = wik.article;
+        if(wik.plural) document.getElementById('pluralInput').value = wik.plural;
+      }
+    } else {
+      alert('Překlad nedostupný, zadej ručně.');
+    }
+  } catch(e) {
+    console.error(e);
+    alert('Chyba při překladu nebo dotazu na Wiktionary. Můžeš zadat překlad ručně.');
+  }
+});
+
+document.getElementById('manualBtn').addEventListener('click', ()=>{
+  const cz = document.getElementById('czWord').value.trim();
+  if(!cz) { alert('Zadej české slovo.'); return; }
+  const manual = prompt('Zadej německý překlad (např. die Biene):');
+  if(manual) {
+    document.getElementById('deWord').value = manual;
+    // extrahujeme člena pokud je
+    const p = manual.split(' ').filter(Boolean);
+    if(p.length>1 && ['der','die','das'].includes(p[0].toLowerCase())) {
+      document.getElementById('articleSelect').value = p[0].toLowerCase();
+      document.getElementById('deWord').value = p.slice(1).join(' ');
+    }
+  }
+});
+
+async function translateCZtoDE(text) {
+  // ---------- ZDE můžeš změnit URL/API klíč ----------
+  // Příklad s LibreTranslate veřejným demo endpointem:
+  const endpoint = 'https://libretranslate.de/translate'; // <--- můžeš změnit
+  try {
+    const res = await fetch(endpoint, {
+      method:'POST',
+      headers:{ 'Content-Type':'application/json' },
+      body: JSON.stringify({
+        q: text,
+        source: 'cs',
+        target: 'de',
+        format: 'text'
+        // pokud bys měl API klíč, přidej: api_key: 'TVŮJ_KLÍČ'
+      })
+    });
+    if(!res.ok) throw new Error('translate error ' + res.status);
+    const data = await res.json();
+    // data má pole "translatedText" (záleží na implementaci serveru)
+    return data.translatedText || data.result || data.translation || null;
+  } catch(err) {
+    console.warn('translate failed', err);
+    return null;
+  }
+}
+
+/* Získání členu a množného čísla z německého hesla pomocí MediaWiki API (Wiktionary)
+   - Funkce hledá stránku na de.wiktionary.org
+   - Extrahuje vzory jako {{N-germ|der}} nebo řádek s Genus: der / Plural: Bienen
+   - Pozor: parsování není stoprocentní (Wiktionary má různé formáty). Pokud to nevyjde,
+     uživatelé mohou doplnit člen ručně.
+*/
+async function getWiktionaryInfo(word) {
+  const title = encodeURIComponent(word);
+  const endpoint = `https://de.wiktionary.org/w/api.php?action=query&prop=revisions&rvprop=content&format=json&origin=*&titles=${title}`;
+  try {
+    const res = await fetch(endpoint);
+    if(!res.ok) throw new Error('wiktionary fetch error ' + res.status);
+    const j = await res.json();
+    const pages = j.query && j.query.pages;
+    if(!pages) return null;
+    const page = Object.values(pages)[0];
+    if(!page.revisions) return null;
+    const content = page.revisions[0]['*'] || page.revisions[0].slots?.main['*'] || '';
+    // regexy pro genus / plural
+    let article = '';
+    let plural = '';
+
+    // 1) hledat vzory jako {{Wortart|Substantiv|Genus=der}} nebo {{N-germ|der}}
+    const m1 = content.match(/\{\{N-germ\|([^}\|]+)\}\}/i);
+    if(m1) article = m1[1].trim().toLowerCase();
+    if(!article) {
+      const m2 = content.match(/Genus\s*=\s*(der|die|das)/i);
+      if(m2) article = m2[1].toLowerCase();
+    }
+    // 2) plural: hledat řádky "Plural" nebo "Pl."
+    const m3 = content.match(/Plural(?:\s*=\s*|:)\s*([^\|\n<]+)/i);
+    if(m3) plural = m3[1].trim();
+    if(!plural) {
+      // hledat šablonu {{Plural|Bienen}} apod.
+      const m4 = content.match(/\{\{Plural\|([^\}]+)\}\}/i);
+      if(m4) plural = m4[1].split('|')[0].trim();
+    }
+
+    // očistit plural (od markupů)
+    plural = plural.replace(/\{\{[^}]+\}\}/g,'').replace(/\[|\]/g,'').trim();
+
+    const out = {};
+    if(['der','die','das'].includes(article)) out.article = article;
+    if(plural) out.plural = plural;
+    return out;
+  } catch(err) {
+    console.warn('Wiktionary error', err);
+    return null;
+  }
+}
+
+// storage
+document.getElementById('saveBtn').addEventListener('click', ()=>{
+  localStorage.setItem('czde_items', JSON.stringify(state.items));
+  alert('Uloženo do prohlížeče.');
+});
+document.getElementById('loadBtn').addEventListener('click', ()=>{
+  const raw = localStorage.getItem('czde_items');
+  if(!raw) { alert('Nic v storage.'); return; }
+  try {
+    state.items = JSON.parse(raw);
+    renderList();
+    alert('Načteno.');
+  } catch(e) { alert('Chyba při načítání.'); }
+});
+
+document.getElementById('clearAll').addEventListener('click', ()=>{
+  if(confirm('Vymazat všechna slovíčka z aplikace?')) {
+    state.items = [];
+    localStorage.removeItem('czde_items');
+    renderList();
+  }
+});
+
+document.getElementById('filterBtn').addEventListener('click', ()=>{
+  const f = document.getElementById('filterText').value.trim();
+  renderList(f);
+});
+document.getElementById('clearFilterBtn').addEventListener('click', ()=>{
+  document.getElementById('filterText').value = '';
+  renderList();
+});
+
+// CSV export / import
+document.getElementById('exportCsv').addEventListener('click', ()=>{
+  const header = ['cz','de','article','plural','tags'];
+  const rows = state.items.map(it => [
+    safe(it.cz), safe(it.de), safe(it.article), safe(it.plural), safe((it.tags||[]).join(';'))
+  ]);
+  const csv = [header.join(','), ...rows.map(r=>r.join(','))].join('\n');
+  downloadFile('slovicka.csv', csv, 'text/csv');
+});
+
+document.getElementById('importCsvBtn').addEventListener('click', ()=>{
+  const csv = prompt('Vlož CSV obsah (cz,de,article,plural,tags oddělené čárkou). Každý tag odděl středníkem.');
+  if(!csv) return;
+  try {
+    const lines = csv.split('\n').map(l=>l.trim()).filter(Boolean);
+    const out = [];
+    for(let i=1;i<lines.length;i++){
+      const cols = lines[i].split(',');
+      out.push({
+        id: uid(),
+        cz: cols[0]||'',
+        de: cols[1]||'',
+        article: (cols[2]||'').toLowerCase(),
+        plural: cols[3]||'',
+        tags: (cols[4]||'').split(';').map(s=>s.trim()).filter(Boolean)
+      });
+    }
+    state.items = state.items.concat(out);
+    renderList();
+    alert('Import hotov.');
+  } catch(e) { alert('Chyba při importu.'); }
+});
+
+// Export PDF (jednoduchý: vytvoří stránku se seznamem)
+document.getElementById('exportPdf').addEventListener('click', async ()=>{
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF({unit:'pt', format:'a4'});
+  const margin = 40;
+  let y = 40;
+  doc.setFontSize(14);
+  doc.text('Moje slovíčka', margin, y);
+  y += 20;
+  doc.setFontSize(11);
+  state.items.forEach((it, idx) => {
+    if(y > 770) { doc.addPage(); y = 40; }
+    const german = (it.article ? it.article + ' ' : '') + (it.de||'');
+    // barva podle rodu
+    let color = [0,0,0];
+    if(it.article==='der') color=[43,111,204];
+    if(it.article==='die') color=[204,43,43];
+    if(it.article==='das') color=[47,154,43];
+    doc.setTextColor(...color);
+    doc.text(german, margin, y);
+    doc.setTextColor(0,0,0);
+    const right = `${it.cz || ''}${it.plural ? ' — Pl.: ' + it.plural : ''}${it.tags && it.tags.length ? ' [' + it.tags.join(',') + ']' : ''}`;
+    doc.text(right, margin + 200, y);
+    y += 16;
+  });
+  doc.save('slovicka.pdf');
+});
+
+// pomocné
+function safe(s) { return '"'+ (s? String(s).replace(/"/g,'""') : '') + '"' }
+function downloadFile(fname, data, mime) {
+  const blob = new Blob([data], {type: mime});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = fname; document.body.appendChild(a); a.click();
+  URL.revokeObjectURL(url); a.remove();
+}
+
+// init
+renderList();
+
+</script>
+</body>
+</html>
